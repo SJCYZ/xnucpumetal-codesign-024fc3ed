@@ -1,0 +1,47 @@
+name: NativeSoftMetal 构建与验签
+'on': workflow_dispatch
+permissions: {}
+jobs:
+  build:
+    if: github.event.repository.private == false && github.actor == github.repository_owner && github.run_number == '1' && github.run_attempt == '1'
+    runs-on: macos-26
+    timeout-minutes: 8
+    steps:
+      - name: 核对公开源码并编译 arm64e 插件
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          base=https://raw.githubusercontent.com/juniorWee/y700-gen5-macos/ee254dec75e3742942d284b2645726afede91456
+          cat > inputs.sha256 <<'EOF'
+          6a897d1052259e9d97d9ae63265311cae5c16b9e1657f591bf4c268405de180f  src/UniXNU-baldur/scripts/build-baldur-soft-metal.py
+          8cf199ff4b7f705ea7d9bf4356be289eef6b74055fdc15a4a7442081ed914f96  src/UniXNU-baldur/package/BaldurSoftMetal/NativeSoftMetalPlugin.mm
+          49f65f31c8cb1b2941523f882b79145104ec642b1b27a51c4f563882c1a72f94  src/UniXNU-baldur/package/BaldurSoftMetal/UPSTREAM
+          98170a8c7cc72e9cc84c1e62ee7d4e605f4d1b53b46316feada954c08542a84a  src/UniXNU-baldur/package/BaldurSoftMetal/frameworks/IOGPU.framework/IOGPU.tbd
+          c9c92c481b3dae4ad8694adf173f3638dbcd504789f3f2b87ed9b8e3171c3dba  LICENSE
+          6acf002f30226d63b2d70cffdf055d52ebe998fdc84bb5f9d82e5424c7dad2fb  THIRD_PARTY.md
+          EOF
+          while read -r digest path; do
+            mkdir -p "$(dirname "$path")"
+            curl -fsSL --retry 3 --max-time 40 "$base/$path" -o "$path"
+          done < inputs.sha256
+          shasum -a 256 -c inputs.sha256
+          xcrun --sdk macosx --show-sdk-version
+          python3 src/UniXNU-baldur/scripts/build-baldur-soft-metal.py --out result
+          cp LICENSE THIRD_PARTY.md src/UniXNU-baldur/package/BaldurSoftMetal/UPSTREAM result/
+          cd result
+          bundle=NativeSoftMetal.bundle
+          driver="$bundle/Contents/MacOS/NativeSoftMetal"
+          xcrun lipo "$driver" -verify_arch arm64e
+          codesign --verify --strict --deep --all-architectures --verbose=2 "$bundle"
+          codesign -d --verbose=4 "$bundle"
+          shasum -a 256 "$driver" "$bundle/Contents/Info.plist" "$bundle/Contents/_CodeSignature/CodeResources"
+          COPYFILE_DISABLE=1 tar -czf ../NativeSoftMetal.tar.gz "$bundle" LICENSE THIRD_PARTY.md UPSTREAM
+          shasum -a 256 ../NativeSoftMetal.tar.gz
+      - name: 保留一天的插件和许可说明
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: NativeSoftMetal-arm64e
+          path: NativeSoftMetal.tar.gz
+          if-no-files-found: error
+          retention-days: 1
