@@ -1,0 +1,35 @@
+name: XnuCpuMetal 公开发行包验签
+'on': workflow_dispatch
+permissions: {}
+jobs:
+  verify:
+    if: github.event.repository.private == false && github.actor == github.repository_owner && github.run_number == '1' && github.run_attempt == '1'
+    runs-on: macos-26
+    timeout-minutes: 7
+    steps:
+      - name: 核对原件和 arm64e 切片
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          curl -fsSL --retry 3 --max-time 90 -o release.tar.gz https://github.com/AFK-surf/xnulinux/releases/download/v2026.12.8/XnuCpuMetal.bundle.tar.gz
+          echo '024fc3edd7c559d8b1788fa79fa55882d3015b3d73c8a520df05ccdd678e74fc  release.tar.gz' | shasum -a 256 -c -
+          mkdir universal thin
+          tar -xzf release.tar.gz -C universal
+          bundle=XnuCpuMetal.bundle
+          cp -R "universal/$bundle" thin/
+          status=0
+          codesign --verify --deep --strict --all-architectures --verbose=2 "universal/$bundle" || status=1
+          files=("universal/$bundle/Contents/MacOS/XnuCpuMetal" "universal/$bundle/Contents/Frameworks/"*.dylib)
+          test "${#files[@]}" = 5
+          for file in "${files[@]}"; do
+            codesign --verify --strict --all-architectures --verbose=2 "$file" || status=1
+            out="thin/${file#universal/}"
+            lipo "$file" -thin arm64e -output slice
+            chmod 755 slice
+            mv -f slice "$out"
+            shasum -a 256 "$out"
+            codesign --verify --strict --verbose=2 "$out" || status=1
+          done
+          codesign --verify --deep --strict --all-architectures --verbose=2 "thin/$bundle" || status=1
+          exit "$status"
